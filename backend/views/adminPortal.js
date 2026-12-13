@@ -994,7 +994,7 @@ export const ADMIN_PORTAL_HTML = `<!DOCTYPE html>
         showToast("✓ Agent name updated for " + key);
         loadLicenses();
       } else {
-        alert("Failed to update name: " + (res.error || "Unknown error"));
+        alert("Failed to update name: " + (res.message || res.error || "Unknown error"));
       }
     };
 
@@ -1013,7 +1013,7 @@ export const ADMIN_PORTAL_HTML = `<!DOCTYPE html>
           document.getElementById("new-key-name").value = "";
           loadLicenses();
         } else {
-          alert("Failed to create key: " + (res.error || "Unknown error"));
+          alert("Failed to create key: " + (res.message || res.error || "Unknown error"));
         }
       } catch (e) {
         alert("Error: " + e.message);
@@ -1031,7 +1031,7 @@ export const ADMIN_PORTAL_HTML = `<!DOCTYPE html>
         showToast("✓ Device binding unlocked for " + key);
         loadLicenses();
       } else {
-        alert("Failed to reset: " + res.error);
+        alert("Failed to reset: " + (res.message || res.error || "Unknown error"));
       }
     };
 
@@ -1042,7 +1042,7 @@ export const ADMIN_PORTAL_HTML = `<!DOCTYPE html>
         showToast(res.message);
         loadLicenses();
       } else {
-        alert("Failed: " + res.error);
+        alert("Failed: " + (res.message || res.error || "Unknown error"));
       }
     };
 
@@ -1054,7 +1054,7 @@ export const ADMIN_PORTAL_HTML = `<!DOCTYPE html>
         showToast("Deleted " + key);
         loadLicenses();
       } else {
-        alert("Failed to delete: " + res.error);
+        alert("Failed to delete: " + (res.message || res.error || "Unknown error"));
       }
     };
 

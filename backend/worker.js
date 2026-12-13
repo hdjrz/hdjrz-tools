@@ -168,7 +168,15 @@ export default {
         return jsonError(err.code, err.message, err.statusCode);
       }
       console.error("[Worker Unhandled Error]:", err);
-      return jsonError("server_error", err && err.message ? err.message : "Internal server error", 500);
+      const errMsg = err && err.message ? err.message : "Internal server error";
+      if (/KV\s+(PUT|DELETE)|limit exceeded|429|Too Many Requests/i.test(errMsg)) {
+        return jsonError(
+          "kv_quota_exceeded",
+          "Cloudflare KV daily write quota (1,000/day on Free plan) was reached. Resets at 00:00 UTC.",
+          429
+        );
+      }
+      return jsonError("server_error", errMsg, 500);
     }
   }
 };

@@ -31,3 +31,15 @@ CREATE TABLE IF NOT EXISTS support_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_msgs_ticket ON support_messages(ticket_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS agent_presence (
+  id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  version TEXT DEFAULT '1.0.0',
+  dev_id TEXT DEFAULT '',
+  license_key TEXT DEFAULT '',
+  last_seen INTEGER NOT NULL,
+  is_online INTEGER DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_presence_last_seen ON agent_presence(last_seen DESC);

@@ -4,19 +4,72 @@
 
 const ACTIVE_TIMEOUT_MS = 90 * 1000; // 90 seconds (1.5 minutes)
 
+async function ensurePresenceTable(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS agent_presence (
+      id TEXT PRIMARY KEY,
+      agent TEXT NOT NULL,
+      version TEXT DEFAULT '1.0.0',
+      dev_id TEXT DEFAULT '',
+      license_key TEXT DEFAULT '',
+      last_seen INTEGER NOT NULL,
+      is_online INTEGER DEFAULT 1
+    )
+  `).run();
+}
+
+async function runPresenceQuery(env, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (String(err && err.message || "").includes("no such table")) {
+      await ensurePresenceTable(env);
+      return await fn();
+    }
+    throw err;
+  }
+}
+
 /**
  * Remove an agent presence from active roster (e.g. on sign out, tab close, or admin disconnect)
  */
 export async function removeAgentPresence(env, { agent = "", devId = "", key = "" } = {}) {
+  const cleanAgent = String(agent || "").trim().toLowerCase();
+  const cleanDev = String(devId || "").trim();
+  const cleanKey = String(key || "").trim();
+
+  if (env.DB) {
+    const clauses = [];
+    const params = [];
+    if (cleanDev) {
+      clauses.push("dev_id = ? OR id = ?");
+      params.push(cleanDev, cleanDev);
+    }
+    if (cleanKey) {
+      clauses.push("license_key = ? OR id = ?");
+      params.push(cleanKey, "key_" + cleanKey);
+    }
+    if (cleanAgent && cleanAgent !== "agent") {
+      clauses.push("LOWER(TRIM(agent)) = ?");
+      params.push(cleanAgent);
+    }
+    if (clauses.length > 0) {
+      try {
+        await runPresenceQuery(env, () =>
+          env.DB.prepare(`UPDATE agent_presence SET is_online = 0 WHERE ${clauses.join(" OR ")}`)
+            .bind(...params)
+            .run()
+        );
+      } catch (e) {}
+    }
+    return await getActiveAgents(env);
+  }
+
   let activeMap = {};
   try {
     const raw = await env.LICENSES.get("ACTIVE_AGENTS");
     if (raw) activeMap = JSON.parse(raw);
   } catch (e) {}
-
-  const cleanAgent = String(agent || "").trim().toLowerCase();
-  const cleanDev = String(devId || "").trim();
-  const cleanKey = String(key || "").trim();
 
   let changed = false;
   for (const k in activeMap) {
@@ -38,18 +91,6 @@ export async function removeAgentPresence(env, { agent = "", devId = "", key = "
     } catch (e) {}
   }
 
-  // Also if key is provided, update license record isOnline: false
-  if (cleanKey) {
-    try {
-      const rawLic = await env.LICENSES.get(cleanKey);
-      if (rawLic) {
-        const licData = JSON.parse(rawLic);
-        licData.isOnline = false;
-        await env.LICENSES.put(cleanKey, JSON.stringify(licData));
-      }
-    } catch (e) {}
-  }
-
   return Object.values(activeMap);
 }
 
@@ -57,79 +98,122 @@ export async function removeAgentPresence(env, { agent = "", devId = "", key = "
  * Record an agent presence heartbeat
  */
 export async function recordAgentHeartbeat(env, { agent = "Agent", version = "1.0.0", devId = "", key = "" } = {}) {
-  let activeMap = {};
-  try {
-    const raw = await env.LICENSES.get("ACTIVE_AGENTS");
-    if (raw) activeMap = JSON.parse(raw);
-  } catch (e) {}
-
   const now = Date.now();
+  const cleanAgent = agent || "Agent";
+  const cleanVersion = version || "1.0.0";
+  const cleanDev = devId || "";
+  const cleanKey = key || "";
+  const id = cleanDev || (cleanKey ? "key_" + cleanKey : "agent_" + cleanAgent);
 
-  // Prune agents inactive for > 90 seconds
-  for (const k in activeMap) {
-    if (!activeMap[k] || (now - (activeMap[k].lastSeen || 0)) > ACTIVE_TIMEOUT_MS) {
-      delete activeMap[k];
+  if (env.DB) {
+    try {
+      await runPresenceQuery(env, () =>
+        env.DB.prepare(`
+          INSERT INTO agent_presence (id, agent, version, dev_id, license_key, last_seen, is_online)
+          VALUES (?, ?, ?, ?, ?, ?, 1)
+          ON CONFLICT(id) DO UPDATE SET
+            agent = CASE WHEN excluded.agent != 'Agent' THEN excluded.agent ELSE agent_presence.agent END,
+            version = excluded.version,
+            dev_id = CASE WHEN excluded.dev_id != '' THEN excluded.dev_id ELSE agent_presence.dev_id END,
+            license_key = CASE WHEN excluded.license_key != '' THEN excluded.license_key ELSE agent_presence.license_key END,
+            last_seen = excluded.last_seen,
+            is_online = 1
+        `).bind(id, cleanAgent, cleanVersion, cleanDev, cleanKey, now).run()
+      );
+    } catch (e) {}
+  } else {
+    let activeMap = {};
+    try {
+      const raw = await env.LICENSES.get("ACTIVE_AGENTS");
+      if (raw) activeMap = JSON.parse(raw);
+    } catch (e) {}
+
+    for (const k in activeMap) {
+      if (!activeMap[k] || (now - (activeMap[k].lastSeen || 0)) > ACTIVE_TIMEOUT_MS) {
+        delete activeMap[k];
+      }
+    }
+
+    activeMap[id] = {
+      agent: cleanAgent,
+      version: cleanVersion,
+      lastSeen: now,
+      devId: cleanDev,
+      key: cleanKey
+    };
+
+    try {
+      await env.LICENSES.put("ACTIVE_AGENTS", JSON.stringify(activeMap));
+    } catch (e) {}
+
+    if (cleanDev && cleanAgent !== "Agent") {
+      try {
+        let devMap = {};
+        const rawDev = await env.LICENSES.get("DEVICE_AGENTS");
+        if (rawDev) devMap = JSON.parse(rawDev);
+        if (devMap[cleanDev] !== cleanAgent) {
+          devMap[cleanDev] = cleanAgent;
+          await env.LICENSES.put("DEVICE_AGENTS", JSON.stringify(devMap));
+        }
+      } catch (e) {}
     }
   }
 
-  const id = devId || (key ? "key_" + key : "agent_" + agent);
-  activeMap[id] = {
-    agent: agent || "Agent",
-    version: version || "1.0.0",
-    lastSeen: now,
-    devId: devId || "",
-    key: key || ""
-  };
-
-  try {
-    await env.LICENSES.put("ACTIVE_AGENTS", JSON.stringify(activeMap));
-  } catch (e) {}
-
-  // 1. Persist persistent device to agent mapping so names persist across reboots / offline
-  if (devId && agent && agent !== "Agent") {
+  // Only update license KV if owner or unbound deviceId actually changed
+  if (cleanKey && cleanAgent !== "Agent") {
     try {
-      let devMap = {};
-      const rawDev = await env.LICENSES.get("DEVICE_AGENTS");
-      if (rawDev) devMap = JSON.parse(rawDev);
-      devMap[devId] = agent;
-      await env.LICENSES.put("DEVICE_AGENTS", JSON.stringify(devMap));
-    } catch (e) {}
-  }
-
-  // 2. If key is provided and agent name is known, update the license record directly in KV!
-  if (key && agent && agent !== "Agent") {
-    try {
-      const rawLic = await env.LICENSES.get(key);
+      const rawLic = await env.LICENSES.get(cleanKey);
       if (rawLic) {
-        let licData = JSON.parse(rawLic);
+        const licData = JSON.parse(rawLic);
         if (typeof licData === "object" && licData !== null) {
-          if (licData.owner !== agent || (devId && !licData.deviceId)) {
-            licData.owner = agent;
-            if (devId) licData.deviceId = devId;
-            licData.lastSeen = now;
-            await env.LICENSES.put(key, JSON.stringify(licData));
+          if (licData.owner !== cleanAgent || (cleanDev && !licData.deviceId)) {
+            licData.owner = cleanAgent;
+            if (cleanDev) licData.deviceId = cleanDev;
+            await env.LICENSES.put(cleanKey, JSON.stringify(licData));
           }
         }
       }
     } catch (e) {}
   }
 
-  return Object.values(activeMap);
+  return await getActiveAgents(env);
 }
 
 /**
  * Retrieve active online agents
  */
 export async function getActiveAgents(env) {
+  const now = Date.now();
+
+  if (env.DB) {
+    try {
+      const cutoff = now - ACTIVE_TIMEOUT_MS;
+      const rows = await runPresenceQuery(env, () =>
+        env.DB.prepare(`
+          SELECT agent, version, last_seen, dev_id
+          FROM agent_presence
+          WHERE is_online = 1 AND last_seen >= ?
+        `).bind(cutoff).all()
+      );
+      return (rows && rows.results ? rows.results : []).map(a => ({
+        agent: a.agent || "Agent",
+        version: a.version || "1.0.0",
+        lastSeen: a.last_seen || now,
+        devId: a.dev_id || "",
+        online: true
+      }));
+    } catch (e) {
+      return [];
+    }
+  }
+
   let activeMap = {};
   try {
     const raw = await env.LICENSES.get("ACTIVE_AGENTS");
     if (raw) activeMap = JSON.parse(raw);
   } catch (e) {}
 
-  const now = Date.now();
   let modified = false;
-
   for (const k in activeMap) {
     if (!activeMap[k] || (now - (activeMap[k].lastSeen || 0)) > ACTIVE_TIMEOUT_MS) {
       delete activeMap[k];
@@ -175,7 +259,38 @@ export async function getAgentRoster(env) {
     });
   }
 
-  // 2. Fetch known agents from DEVICE_AGENTS
+  // 2. Fetch known agents from D1 agent_presence + legacy DEVICE_AGENTS KV fallback
+  if (env.DB) {
+    try {
+      const presenceRows = await runPresenceQuery(env, () =>
+        env.DB.prepare(`
+          SELECT agent, version, last_seen, dev_id
+          FROM agent_presence
+          ORDER BY last_seen DESC LIMIT 300
+        `).all()
+      );
+      if (presenceRows && presenceRows.results) {
+        for (const p of presenceRows.results) {
+          const name = String(p.agent || "").trim();
+          if (!name || name === "Agent") continue;
+          const key = name.toLowerCase();
+          if (!agentMap.has(key)) {
+            agentMap.set(key, {
+              agent: name,
+              version: p.version || "1.0.0",
+              lastSeen: p.last_seen || null,
+              devId: p.dev_id || "",
+              online: false,
+              latestTicketId: null,
+              latestTicketStatus: null,
+              latestTicketUpdatedAt: null
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   try {
     const rawDev = await env.LICENSES.get("DEVICE_AGENTS");
     if (rawDev) {

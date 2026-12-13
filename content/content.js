@@ -2890,14 +2890,14 @@
     });
   }
 
-  // Fast background polling every 7 seconds for remote templates
+  // Background polling every 30 seconds for remote templates & presence (well inside 90s online TTL)
   setInterval(() => {
     fetchRemoteTemplates((err, res) => {
       if (!err && res && res.updated) {
         showToast(`✨ Templates updated from cloud (v${res.version})`);
       }
     });
-  }, 7000);
+  }, 30000);
 
   // Dedicated high-frequency check for new support messages/replies every 1.2 seconds
   setInterval(() => {
@@ -2952,7 +2952,7 @@
 
     // Throttled heartbeat check on user activity (mouse move, click, keystroke, touch)
     const onUserActivityHeartbeat = () => {
-      if (Date.now() - lastRemoteHeartbeatTime >= 6000) {
+      if (Date.now() - lastRemoteHeartbeatTime >= 30000) {
         fetchRemoteTemplates((err, res) => {
           if (!err && res && res.updated) {
             showToast(`✨ Templates updated from cloud (v${res.version})`);

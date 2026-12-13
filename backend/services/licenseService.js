@@ -5,7 +5,7 @@ import { generateLicenseKey } from "../utils/crypto.js";
 import { AppError, NotFoundError, UnauthorizedError, ForbiddenError } from "../utils/errors.js";
 import { getSystemConfig, isVersionBelow, getEffectiveVersionForRole } from "./systemService.js";
 import { logAuditEvent } from "./auditService.js";
-import { removeAgentPresence } from "./agentService.js";
+import { removeAgentPresence, getActiveAgents } from "./agentService.js";
 
 const SYSTEM_KEYS = new Set([
   "SYSTEM_CONFIG",
@@ -25,10 +25,12 @@ export async function listLicenses(env) {
   const list = await env.LICENSES.list({ limit: 500 });
   const licenses = [];
 
-  let activeMap = {};
+  const activeMap = {};
   try {
-    const rawActive = await env.LICENSES.get("ACTIVE_AGENTS");
-    if (rawActive) activeMap = JSON.parse(rawActive);
+    const activeList = await getActiveAgents(env);
+    for (const a of activeList) {
+      if (a && a.devId) activeMap[a.devId] = a;
+    }
   } catch (e) {}
 
   let devMap = {};
@@ -227,8 +229,10 @@ export async function updateLicenseOwner(env, key, newOwner, actor = "admin") {
       let devMap = {};
       const rawDev = await env.LICENSES.get("DEVICE_AGENTS");
       if (rawDev) devMap = JSON.parse(rawDev);
-      devMap[row.deviceId] = row.owner;
-      await env.LICENSES.put("DEVICE_AGENTS", JSON.stringify(devMap));
+      if (devMap[row.deviceId] !== row.owner) {
+        devMap[row.deviceId] = row.owner;
+        await env.LICENSES.put("DEVICE_AGENTS", JSON.stringify(devMap));
+      }
     } catch (e) {}
   }
 
@@ -327,8 +331,10 @@ export async function activateOrVerifyLicense(env, { key = "", deviceId = "", ac
       let devMap = {};
       const rawDev = await env.LICENSES.get("DEVICE_AGENTS");
       if (rawDev) devMap = JSON.parse(rawDev);
-      devMap[cleanDevice] = cleanAgent;
-      await env.LICENSES.put("DEVICE_AGENTS", JSON.stringify(devMap));
+      if (devMap[cleanDevice] !== cleanAgent) {
+        devMap[cleanDevice] = cleanAgent;
+        await env.LICENSES.put("DEVICE_AGENTS", JSON.stringify(devMap));
+      }
     } catch (e) {}
   }
 
