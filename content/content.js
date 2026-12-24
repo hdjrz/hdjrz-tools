@@ -3363,6 +3363,11 @@
     if (attrs.name) data.name = attrs.name;
     if (attrs.dob) data.dob = attrs.dob;
 
+    const ndrp = scrapeNdrpStatus();
+    data.ndrpStatus = ndrp.status;
+    data.ndrpLabel = ndrp.label;
+    data.ndrpRaw = ndrp.rawText;
+
     return (data.userId || data.numericId) ? data : null;
   }
 
@@ -3472,6 +3477,236 @@
       out.name = combinedParts || cleanFull;
     }
     return out;
+  }
+
+  function parseMabBalanceValue(rawText) {
+    const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!cleaned || /^(?:n\/?a|—|-|null)$/i.test(cleaned)) {
+      return { status: "unknown", amount: null, label: "Balance N/A", display: "Balance N/A", rawText: cleaned };
+    }
+    const stripped = cleaned
+      .replace(/^(?:PHP|₱|\$)\s*/i, "")
+      .replace(/\s*(?:PHP|₱|\$)$/i, "")
+      .replace(/,/g, "")
+      .trim();
+    const numMatch = stripped.match(/^-?\d+(?:\.\d+)?$/);
+    if (!numMatch) {
+      return { status: "unknown", amount: null, label: "Balance N/A", display: "Balance N/A", rawText: cleaned };
+    }
+    const amount = parseFloat(numMatch[0]);
+    if (!Number.isFinite(amount)) {
+      return { status: "unknown", amount: null, label: "Balance N/A", display: "Balance N/A", rawText: cleaned };
+    }
+    if (amount > 0) {
+      const formatted = `₱${amount.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      return { status: "with_balance", amount, label: "With Balance", display: `With Balance · ${formatted}`, rawText: cleaned };
+    }
+    if (amount === 0) {
+      return { status: "zero_balance", amount: 0, label: "Zero Balance", display: "Zero Balance", rawText: cleaned };
+    }
+    return { status: "unknown", amount, label: "Balance N/A", display: "Balance N/A", rawText: cleaned };
+  }
+
+  function extractInlineLabelValue(text, labelRegex) {
+    const s = String(text || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    const m = s.match(labelRegex);
+    return (m && m[1]) ? String(m[1]).trim() : "";
+  }
+
+  function scrapeMabBalance(root) {
+    const scope = root || (typeof document !== "undefined" ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== "function") {
+      return parseMabBalanceValue("");
+    }
+    const mabLabelOnly = /^(?:MAB(?:\s+Balance)?|Main\s+Account\s+Balance)\s*[:：\-–—]*$/i;
+    const mabInline = /\b(?:MAB(?:\s+Balance)?|Main\s+Account\s+Balance)\s*[:：\-–—]?\s*((?:PHP|₱|\$)?\s*-?\d[\d,]*(?:\.\d+)?(?:\s*(?:PHP|₱))?)/i;
+
+    const rows = scope.querySelectorAll("table tr");
+    for (const row of rows) {
+      if (isExtensionChrome(row)) continue;
+      const cells = Array.from(row.querySelectorAll("th, td"));
+      if (cells.length >= 2) {
+        const key = (cells[0].textContent || "").replace(/\s+/g, " ").trim();
+        const val = (cells[1].textContent || "").replace(/\s+/g, " ").trim();
+        if (mabLabelOnly.test(key)) {
+          const parsed = parseMabBalanceValue(val);
+          if (parsed.status !== "unknown") return parsed;
+        }
+      }
+      const rowText = (row.innerText || row.textContent || "").trim();
+      const inlineVal = extractInlineLabelValue(rowText, mabInline);
+      if (inlineVal) {
+        const parsed = parseMabBalanceValue(inlineVal);
+        if (parsed.status !== "unknown") return parsed;
+      }
+    }
+
+    const dts = scope.querySelectorAll("dt");
+    for (const dt of dts) {
+      if (isExtensionChrome(dt)) continue;
+      const dd = dt.nextElementSibling;
+      if (!dd || String(dd.tagName || "").toLowerCase() !== "dd") continue;
+      const key = (dt.textContent || "").replace(/\s+/g, " ").trim();
+      if (mabLabelOnly.test(key)) {
+        const parsed = parseMabBalanceValue(dd.textContent || "");
+        if (parsed.status !== "unknown") return parsed;
+      }
+    }
+
+    const labels = scope.querySelectorAll("label, th, td, span, div, p, b, strong");
+    for (const el of labels) {
+      if (isExtensionChrome(el)) continue;
+      const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!text || text.length > 80) continue;
+      if (mabLabelOnly.test(text)) {
+        let val = "";
+        if (el.tagName && String(el.tagName).toLowerCase() === "label") {
+          const forId = el.htmlFor || (el.getAttribute && el.getAttribute("for"));
+          if (forId && typeof scope.getElementById === "function") {
+            const bound = scope.getElementById(forId);
+            if (bound && !isExtensionChrome(bound)) {
+              val = bound.value || bound.innerText || bound.textContent || "";
+            }
+          }
+        }
+        if (!val && el.nextElementSibling && !isExtensionChrome(el.nextElementSibling)) {
+          val = el.nextElementSibling.value || el.nextElementSibling.innerText || el.nextElementSibling.textContent || "";
+        }
+        const parsed = parseMabBalanceValue(val);
+        if (parsed.status !== "unknown") return parsed;
+      }
+      const inlineVal = extractInlineLabelValue(text, mabInline);
+      if (inlineVal) {
+        const parsed = parseMabBalanceValue(inlineVal);
+        if (parsed.status !== "unknown") return parsed;
+      }
+    }
+
+    const bodyText = (scope.body && (scope.body.innerText || scope.body.textContent)) || "";
+    if (bodyText) {
+      const lines = bodyText.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        if (mabLabelOnly.test(line) && i + 1 < lines.length) {
+          const parsed = parseMabBalanceValue(lines[i + 1].trim());
+          if (parsed.status !== "unknown") return parsed;
+        }
+        const inlineVal = extractInlineLabelValue(line, mabInline);
+        if (inlineVal) {
+          const parsed = parseMabBalanceValue(inlineVal);
+          if (parsed.status !== "unknown") return parsed;
+        }
+      }
+    }
+
+    return parseMabBalanceValue("");
+  }
+
+  function parseNdrpStatusValue(rawText) {
+    const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!cleaned || /^(?:n\/?a|—|-|null)$/i.test(cleaned)) {
+      return { status: "unknown", label: "NDRP: —", rawText: cleaned };
+    }
+    // Check negative phrases first so "Not Restricted" never matches "Restricted"
+    if (/\b(?:not\s+restricted|unrestricted|non[-\s]*restricted|no|false|inactive|clear|none)\b/i.test(cleaned)) {
+      return { status: "not_restricted", label: "Not Restricted", rawText: cleaned };
+    }
+    if (/\b(?:restricted|yes|true|active|blocked|excluded)\b/i.test(cleaned)) {
+      return { status: "restricted", label: "Restricted", rawText: cleaned };
+    }
+    return { status: "unknown", label: "NDRP: —", rawText: cleaned };
+  }
+
+  function scrapeNdrpStatus(root) {
+    const scope = root || (typeof document !== "undefined" ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== "function") {
+      return parseNdrpStatusValue("");
+    }
+    const ndrpLabelOnly = /^NDRP(?:\s+Status)?\s*[:：\-–—]*$/i;
+    const ndrpInline = /^NDRP(?:\s+Status)?\s*[:：\-–—]?\s*(.+)$/i;
+
+    const rows = scope.querySelectorAll("table tr");
+    for (const row of rows) {
+      if (isExtensionChrome(row)) continue;
+      const cells = Array.from(row.querySelectorAll("th, td"));
+      if (cells.length >= 2) {
+        const key = (cells[0].textContent || "").replace(/\s+/g, " ").trim();
+        const val = (cells[1].textContent || "").replace(/\s+/g, " ").trim();
+        if (ndrpLabelOnly.test(key)) {
+          const parsed = parseNdrpStatusValue(val);
+          if (parsed.status !== "unknown") return parsed;
+        }
+      }
+      const rowText = (row.innerText || row.textContent || "").replace(/\s+/g, " ").trim();
+      const inlineVal = extractInlineLabelValue(rowText, ndrpInline);
+      if (inlineVal) {
+        const parsed = parseNdrpStatusValue(inlineVal);
+        if (parsed.status !== "unknown") return parsed;
+      }
+    }
+
+    const dts = scope.querySelectorAll("dt");
+    for (const dt of dts) {
+      if (isExtensionChrome(dt)) continue;
+      const dd = dt.nextElementSibling;
+      if (!dd || String(dd.tagName || "").toLowerCase() !== "dd") continue;
+      const key = (dt.textContent || "").replace(/\s+/g, " ").trim();
+      if (ndrpLabelOnly.test(key)) {
+        const parsed = parseNdrpStatusValue(dd.textContent || "");
+        if (parsed.status !== "unknown") return parsed;
+      }
+    }
+
+    const labels = scope.querySelectorAll("label, th, td, span, div, p, b, strong");
+    for (const el of labels) {
+      if (isExtensionChrome(el)) continue;
+      const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!text || text.length > 80) continue;
+      if (ndrpLabelOnly.test(text)) {
+        let val = "";
+        if (el.tagName && String(el.tagName).toLowerCase() === "label") {
+          const forId = el.htmlFor || (el.getAttribute && el.getAttribute("for"));
+          if (forId && typeof scope.getElementById === "function") {
+            const bound = scope.getElementById(forId);
+            if (bound && !isExtensionChrome(bound)) {
+              val = bound.value || bound.innerText || bound.textContent || "";
+            }
+          }
+        }
+        if (!val && el.nextElementSibling && !isExtensionChrome(el.nextElementSibling)) {
+          val = el.nextElementSibling.value || el.nextElementSibling.innerText || el.nextElementSibling.textContent || "";
+        }
+        const parsed = parseNdrpStatusValue(val);
+        if (parsed.status !== "unknown") return parsed;
+      }
+      const inlineVal = extractInlineLabelValue(text, ndrpInline);
+      if (inlineVal) {
+        const parsed = parseNdrpStatusValue(inlineVal);
+        if (parsed.status !== "unknown") return parsed;
+      }
+    }
+
+    const bodyText = (scope.body && (scope.body.innerText || scope.body.textContent)) || "";
+    if (bodyText) {
+      const lines = bodyText.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        if (ndrpLabelOnly.test(line) && i + 1 < lines.length) {
+          const parsed = parseNdrpStatusValue(lines[i + 1].trim());
+          if (parsed.status !== "unknown") return parsed;
+        }
+        const inlineVal = extractInlineLabelValue(line, ndrpInline);
+        if (inlineVal) {
+          const parsed = parseNdrpStatusValue(inlineVal);
+          if (parsed.status !== "unknown") return parsed;
+        }
+      }
+    }
+
+    return parseNdrpStatusValue("");
   }
 
   /**
@@ -4869,6 +5104,7 @@
             <span class="esc-brand-version" id="esc-brand-version" title="Installed Script Version">v${safeEsc(SCRIPT_VERSION)}</span>
           </span>
           <span class="esc-player-badge empty" id="esc-player-status">Searching player...</span>
+          <span class="esc-status-pill is-empty" id="esc-player-ndrp-badge" role="status" aria-atomic="true" title="NDRP status from Nano User Overview" style="display:none;"><span class="esc-status-dot"></span><span class="esc-status-text">NDRP: —</span></span>
           <span class="esc-pagcor-badge is-empty" id="esc-player-age-badge" title="Player compliance & age verification"><span class="esc-age-dot"></span><span class="esc-age-text">Age: —</span></span>
         </div>
         <div class="esc-header-controls">
@@ -5018,6 +5254,7 @@
    */
   function updatePlayerStatusBadge() {
     const badge = document.getElementById("esc-player-status");
+    const ndrpBadge = document.getElementById("esc-player-ndrp-badge");
     const ageBadge = document.getElementById("esc-player-age-badge");
     if (!badge) return;
     const compact = !!(dockElement && dockElement.classList.contains("minimized") && !dockElement.classList.contains("esc-bar-vertical"));
@@ -5030,6 +5267,23 @@
       badge.innerHTML = compact ? escapeHtml(shortId) : `Player: ${displayLabel}`;
       badge.className = "esc-player-badge";
       badge.title = `Active Client User ID: ${detectedPlayer.userId} (Full: ${detectedPlayer.userCombined}) | Affiliate: ${detectedPlayer.affiliate || 'N/A'}`;
+
+      if (ndrpBadge) {
+        const ndrpStatus = detectedPlayer.ndrpStatus || "unknown";
+        const ndrpLabel = detectedPlayer.ndrpLabel || "NDRP: —";
+        const ndrpClass = ndrpStatus === "restricted"
+          ? "is-restricted"
+          : (ndrpStatus === "not_restricted" ? "is-not-restricted" : "is-empty");
+        const compactNdrp = ndrpStatus === "restricted" ? "R" : (ndrpStatus === "not_restricted" ? "OK" : "—");
+        ndrpBadge.className = `esc-status-pill ${ndrpClass}`;
+        ndrpBadge.innerHTML = compact
+          ? `<span class="esc-status-dot"></span><span class="esc-status-text">${escapeHtml(compactNdrp)}</span>`
+          : `<span class="esc-status-dot"></span><span class="esc-status-text">${escapeHtml(ndrpLabel)}</span>`;
+        ndrpBadge.title = ndrpStatus === "unknown"
+          ? "Player detected, but NDRP status is not visible on current screen"
+          : `NDRP Status: ${ndrpLabel}${detectedPlayer.ndrpRaw ? ` (${detectedPlayer.ndrpRaw})` : ""}`;
+        ndrpBadge.style.display = "inline-flex";
+      }
 
       if (ageBadge) {
         let dob = detectedPlayer.dob;
@@ -5063,6 +5317,10 @@
       badge.innerHTML = compact ? "—" : `<span style="opacity: 0.85;">No Player Detected</span>`;
       badge.className = "esc-player-badge empty";
       badge.title = "No client User ID found on this page. Click refresh or click any button to enter User ID.";
+
+      if (ndrpBadge) {
+        ndrpBadge.style.display = "none";
+      }
 
       if (ageBadge) {
         ageBadge.className = "esc-pagcor-badge is-empty";
@@ -5729,6 +5987,13 @@
 
     const initialPair = isKycSwitch ? resolveKycPairAccounts(activePlayer, kycSibling, enteredVerifiedUid, selectedNoteChoice) : null;
     const kycComparatorHtml = isKycSwitch && initialPair ? renderKycComparatorHtml(initialPair.newAcct, initialPair.oldAcct) : "";
+    const mabInfo = String(item.code) === "ACR" ? scrapeMabBalance() : null;
+    const mabBadgeClass = mabInfo
+      ? (mabInfo.status === "with_balance" ? "is-with-balance" : (mabInfo.status === "zero_balance" ? "is-zero-balance" : "is-empty"))
+      : "";
+    const mabBadgeHtml = mabInfo
+      ? `<span class="esc-status-pill ${mabBadgeClass}" id="esc-acr-mab-badge" role="status" aria-atomic="true" title="MAB Balance: ${escapeHtml(mabInfo.rawText || mabInfo.display)}"><span class="esc-status-dot"></span><span class="esc-status-text">${escapeHtml(mabInfo.display)}</span></span>`
+      : "";
 
     overlay.innerHTML = `
       <div class="esc-popover-backdrop" aria-hidden="true"></div>
@@ -5738,6 +6003,7 @@
             ${JET_LOGO_URL ? `<img class="esc-brand-logo" src="${JET_LOGO_URL}" alt="JET" style="width:18px;height:18px;">` : ""}
             <span>Confirm Escalation</span>
             <span class="esc-modal-badge" style="background-color: ${item.color}">${escapeHtml(item.label || item.code)}</span>
+            ${mabBadgeHtml}
           </div>
           <button type="button" class="esc-icon-btn" id="esc-modal-close" title="Close (Esc)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -9352,7 +9618,8 @@
       checkAutoFindAndView();
 
       const freshPlayer = scrapePlayerCredentials();
-      if (freshPlayer && (!detectedPlayer || freshPlayer.userId !== detectedPlayer.userId)) {
+      const ndrpChanged = !!(freshPlayer && detectedPlayer && freshPlayer.ndrpStatus !== detectedPlayer.ndrpStatus);
+      if (freshPlayer && (!detectedPlayer || freshPlayer.userId !== detectedPlayer.userId || ndrpChanged)) {
         detectedPlayer = freshPlayer;
         updatePlayerStatusBadge();
       } else if (!freshPlayer && detectedPlayer) {
