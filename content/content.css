@@ -498,6 +498,12 @@ body.esc-modal-scroll-lock {
   margin-bottom: 12px;
 }
 
+.esc-reason-pick-card .esc-status-pill {
+  align-self: center;
+  margin: 0 auto 8px;
+  display: inline-flex;
+}
+
 .esc-reason-pick-btn {
   width: 100%;
   min-height: 40px;

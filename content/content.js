@@ -3485,6 +3485,7 @@
       return { status: "unknown", amount: null, label: "Balance N/A", display: "Balance N/A", rawText: cleaned };
     }
     const stripped = cleaned
+      .replace(/\s*\([^)]*\)\s*$/, "") // Ignore optional reserved bonus part in parentheses
       .replace(/^(?:PHP|₱|\$)\s*/i, "")
       .replace(/\s*(?:PHP|₱|\$)$/i, "")
       .replace(/,/g, "")
@@ -3507,6 +3508,14 @@
     return { status: "unknown", amount, label: "Balance N/A", display: "Balance N/A", rawText: cleaned };
   }
 
+  function buildMabBadgeHtml(mabInfo) {
+    if (!mabInfo) return "";
+    const mabBadgeClass = mabInfo.status === "with_balance"
+      ? "is-with-balance"
+      : (mabInfo.status === "zero_balance" ? "is-zero-balance" : "is-empty");
+    return `<span class="esc-status-pill ${mabBadgeClass}" id="esc-acr-mab-badge" role="status" aria-atomic="true" title="MAB Balance: ${escapeHtml(mabInfo.rawText || mabInfo.display)}"><span class="esc-status-dot"></span><span class="esc-status-text">${escapeHtml(mabInfo.display)}</span></span>`;
+  }
+
   function extractInlineLabelValue(text, labelRegex) {
     const s = String(text || "").replace(/\s+/g, " ").trim();
     if (!s) return "";
@@ -3519,8 +3528,9 @@
     if (!scope || typeof scope.querySelectorAll !== "function") {
       return parseMabBalanceValue("");
     }
-    const mabLabelOnly = /^(?:MAB(?:\s+Balance)?|Main\s+Account\s+Balance)\s*[:：\-–—]*$/i;
-    const mabInline = /\b(?:MAB(?:\s+Balance)?|Main\s+Account\s+Balance)\s*[:：\-–—]?\s*((?:PHP|₱|\$)?\s*-?\d[\d,]*(?:\.\d+)?(?:\s*(?:PHP|₱))?)/i;
+    const mabLabelOnly = /^(?:MAB(?:\s+Balances?)?|Main\s+Account\s+Balances?)\s*[:：\-–—]*$/i;
+    const mabInline = /\b(?:MAB(?:\s+Balances?)?|Main\s+Account\s+Balances?)\s*[:：\-–—]?\s*((?:PHP|₱|\$)?\s*-?\d[\d,]*(?:\.\d+)?(?:\s*\([^)]*\))?(?:\s*(?:PHP|₱))?)/i;
+    const phpAmountRegex = /\b(?:PHP|₱)\s*(-?\d[\d,]*(?:\.\d+)?(?:\s*\([^)]*\))?)/i;
 
     const rows = scope.querySelectorAll("table tr");
     for (const row of rows) {
@@ -3554,7 +3564,7 @@
       }
     }
 
-    const labels = scope.querySelectorAll("label, th, td, span, div, p, b, strong");
+    const labels = scope.querySelectorAll("h1, h2, h3, h4, h5, h6, label, th, td, span, div, p, b, strong");
     for (const el of labels) {
       if (isExtensionChrome(el)) continue;
       const text = (el.textContent || "").replace(/\s+/g, " ").trim();
@@ -3573,8 +3583,21 @@
         if (!val && el.nextElementSibling && !isExtensionChrome(el.nextElementSibling)) {
           val = el.nextElementSibling.value || el.nextElementSibling.innerText || el.nextElementSibling.textContent || "";
         }
-        const parsed = parseMabBalanceValue(val);
-        if (parsed.status !== "unknown") return parsed;
+        const directParsed = parseMabBalanceValue(val);
+        if (directParsed.status !== "unknown") return directParsed;
+
+        // Nano "Main Account Balances" card places a subtitle before the "PHP 365.25" chip
+        let ancestor = el.parentElement;
+        for (let depth = 0; depth < 2 && ancestor && ancestor !== scope.body; depth++) {
+          if (isExtensionChrome(ancestor)) break;
+          const cardText = String(ancestor.innerText || ancestor.textContent || "").replace(/\s+/g, " ").trim();
+          const curMatch = cardText.match(phpAmountRegex);
+          if (curMatch) {
+            const parsed = parseMabBalanceValue(curMatch[0]);
+            if (parsed.status !== "unknown") return parsed;
+          }
+          ancestor = ancestor.parentElement;
+        }
       }
       const inlineVal = extractInlineLabelValue(text, mabInline);
       if (inlineVal) {
@@ -3585,13 +3608,20 @@
 
     const bodyText = (scope.body && (scope.body.innerText || scope.body.textContent)) || "";
     if (bodyText) {
-      const lines = bodyText.split(/\r?\n/);
+      const lines = bodyText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-        if (mabLabelOnly.test(line) && i + 1 < lines.length) {
-          const parsed = parseMabBalanceValue(lines[i + 1].trim());
-          if (parsed.status !== "unknown") return parsed;
+        const line = lines[i];
+        if (mabLabelOnly.test(line)) {
+          // Scan ahead up to 8 non-empty lines to skip Nano's subtitle sentence
+          for (let j = i + 1; j < Math.min(lines.length, i + 9); j++) {
+            const curMatch = lines[j].match(phpAmountRegex);
+            if (curMatch) {
+              const parsed = parseMabBalanceValue(curMatch[0]);
+              if (parsed.status !== "unknown") return parsed;
+            }
+            const parsed = parseMabBalanceValue(lines[j]);
+            if (parsed.status !== "unknown") return parsed;
+          }
         }
         const inlineVal = extractInlineLabelValue(line, mabInline);
         if (inlineVal) {
@@ -5370,7 +5400,7 @@
     return { item, reasons: list };
   }
 
-  function showChoicePopup(title, subtitle, buttons, onPick) {
+  function showChoicePopup(title, subtitle, buttons, onPick, headerBadgeHtml) {
     if (activeModal) activeModal.remove();
 
     const overlay = document.createElement("div");
@@ -5387,6 +5417,7 @@
       <div class="esc-popover-backdrop" aria-hidden="true"></div>
       <div class="esc-reason-pick-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(subtitle || title || "Choose")}">
         <div class="esc-reason-pick-title">${escapeHtml(title || "")}</div>
+        ${headerBadgeHtml || ""}
         ${subtitle ? `<div class="esc-reason-pick-sub">${escapeHtml(subtitle)}</div>` : ""}
         ${buttonHtml}
         <button type="button" class="esc-reason-pick-cancel" id="esc-reason-pick-cancel">Cancel</button>
@@ -5647,6 +5678,7 @@
       return;
     }
 
+    const headerBadgeHtml = String(code) === "ACR" ? buildMabBadgeHtml(scrapeMabBalance()) : "";
     showChoicePopup(
       info.item.label || info.item.code || code,
       "Which reason?",
@@ -5657,7 +5689,8 @@
         const noteIdx = (info.item.noteChoices && info.item.noteChoices[pair]) ? pair : 0;
         const zoomIdx = (info.item.zoomChoices && info.item.zoomChoices[pair]) ? pair : 0;
         openConfirmationModal(code, reason, noteIdx, zoomIdx);
-      }
+      },
+      headerBadgeHtml
     );
   }
 
@@ -5987,13 +6020,7 @@
 
     const initialPair = isKycSwitch ? resolveKycPairAccounts(activePlayer, kycSibling, enteredVerifiedUid, selectedNoteChoice) : null;
     const kycComparatorHtml = isKycSwitch && initialPair ? renderKycComparatorHtml(initialPair.newAcct, initialPair.oldAcct) : "";
-    const mabInfo = String(item.code) === "ACR" ? scrapeMabBalance() : null;
-    const mabBadgeClass = mabInfo
-      ? (mabInfo.status === "with_balance" ? "is-with-balance" : (mabInfo.status === "zero_balance" ? "is-zero-balance" : "is-empty"))
-      : "";
-    const mabBadgeHtml = mabInfo
-      ? `<span class="esc-status-pill ${mabBadgeClass}" id="esc-acr-mab-badge" role="status" aria-atomic="true" title="MAB Balance: ${escapeHtml(mabInfo.rawText || mabInfo.display)}"><span class="esc-status-dot"></span><span class="esc-status-text">${escapeHtml(mabInfo.display)}</span></span>`
-      : "";
+    const mabBadgeHtml = String(item.code) === "ACR" ? buildMabBadgeHtml(scrapeMabBalance()) : "";
 
     overlay.innerHTML = `
       <div class="esc-popover-backdrop" aria-hidden="true"></div>

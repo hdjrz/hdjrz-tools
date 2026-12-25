@@ -44,6 +44,7 @@ function mockDoc({ rows = [], dts = [], labels = [], byId = {}, bodyText = "" })
     "table tr": rows,
     "dt": dts,
     "label, th, td, span, div, p, b, strong": labels,
+    "h1, h2, h3, h4, h5, h6, label, th, td, span, div, p, b, strong": labels,
   };
   return {
     querySelectorAll: (sel) => map[sel] || [],
@@ -111,10 +112,51 @@ assert.strictEqual(
   scrapeMabBalance(mockDoc({ rows: [makeRow("MAB", "₱9,999.00", true)] })).status,
   "unknown"
 );
+// Reserved bonus part in parentheses
+const bBonus = parseMabBalanceValue("PHP 365.25 (50.00)");
+assert.strictEqual(bBonus.status, "with_balance");
+assert.strictEqual(bBonus.display, "With Balance · ₱365.25");
+
 // Body text fallback
 assert.strictEqual(
   scrapeMabBalance(mockDoc({ bodyText: "User Overview\nMAB\nPHP 320.25\nDone" })).display,
   "With Balance · ₱320.25"
+);
+// Real Nano "Main Account Balances" card (plural heading + subtitle + PHP chip)
+const nanoCard = {
+  innerText: "Main Account Balances\nAccount balances per currency. If there is a reserved bonus part it's shown within parentheses.\nPHP 365.25\nShow all accounts",
+  textContent: "Main Account Balances Account balances per currency. If there is a reserved bonus part it's shown within parentheses. PHP 365.25 Show all accounts",
+};
+assert.strictEqual(
+  scrapeMabBalance(
+    mockDoc({
+      labels: [
+        {
+          tagName: "H4",
+          textContent: "Main Account Balances",
+          nextElementSibling: { tagName: "P", textContent: "Account balances per currency. If there is a reserved bonus part it's shown within parentheses." },
+          parentElement: nanoCard,
+        },
+      ],
+    })
+  ).display,
+  "With Balance · ₱365.25"
+);
+assert.strictEqual(
+  scrapeMabBalance(
+    mockDoc({
+      bodyText: "Main Account Balances\nAccount balances per currency. If there is a reserved bonus part it's shown within parentheses.\nPHP 0.00\nShow all accounts",
+    })
+  ).display,
+  "Zero Balance"
+);
+assert.strictEqual(
+  scrapeMabBalance(
+    mockDoc({
+      bodyText: "Main Account Balances\nAccount balances per currency. If there is a reserved bonus part it's shown within parentheses.\nPHP 365.25 (50.00)\nShow all accounts",
+    })
+  ).display,
+  "With Balance · ₱365.25"
 );
 // Missing MAB section
 assert.strictEqual(scrapeMabBalance(mockDoc({})).display, "Balance N/A");
